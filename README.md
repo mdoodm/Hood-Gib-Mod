@@ -5,7 +5,7 @@
 Shoot someone and it shows: blood where the hit landed, heads and limbs that come off, and short hold-to-play animations on anyone you knock down. Early beta, so expect rough edges.
 
 <a href="https://github.com/mdoodm/Hood-Gib-Mod/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/mdoodm/Hood-Gib-Mod?include_prereleases&label=release&color=c4303c&labelColor=1a1e28"></a>
-<img alt="For HOOD" src="https://img.shields.io/badge/for-HOOD-e9e6df?labelColor=1a1e28">
+<img alt="For HOOD 0.14.30" src="https://img.shields.io/badge/HOOD-0.14.30-e9e6df?labelColor=1a1e28">
 <img alt="Beta" src="https://img.shields.io/badge/status-beta-e9e6df?labelColor=1a1e28">
 <img alt="Visual and local, no new network messages" src="https://img.shields.io/badge/network-no%20new%20messages-e9e6df?labelColor=1a1e28">
 
@@ -34,6 +34,9 @@ Shoot someone and it shows: blood where the hit landed, heads and limbs that com
 The friendly Kastel family crew never get the prompt.
 
 ## Install
+
+You need **HOOD 0.14.30**. Older versions may work but are not supported.
+
 
 1. **Copy the files in `mods/`** into HOOD's user data folder, in a `mods` folder (create it if it isn't there):
    - Windows: `%APPDATA%\Godot\app_userdata\HOOD\mods\`
