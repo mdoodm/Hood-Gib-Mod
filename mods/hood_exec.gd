@@ -1,8 +1,10 @@
 extends Node
 ## HOOD knockdown + execution (host authoritative, no @rpc, mod-only visuals).
 ##
-## - Knocks an NPC down (stock apply_prop_knock ragdoll) when it loses a leg (needs hood_gore.gd),
-##   takes one heavy hit, or its health first falls to KNOCKDOWN_HP_FRAC or below (rolled once).
+## - Knocks an NPC down (stock apply_prop_knock ragdoll) when it takes one heavy hit, or its health
+##   first falls to KNOCKDOWN_HP_FRAC or below (rolled once).
+## - The execution kill takes the head off through the game's native dismemberment (HOOD 0.14.33+,
+##   CharacterVisual.dismember; respects the in-game Dismemberment setting).
 ## - A knocked-down NPC stays down until executed; after DOWNED_TIMEOUT_SEC it gets up through the
 ##   game's own get-up. No bleeding out.
 ## - While down, a hold-to-use "Execute" prompt appears (copy of the player's Revive Interactable).
@@ -20,8 +22,7 @@ var KNOCKDOWN_HP_FRAC := 0.10          # health at or below this fraction of max
 var KNOCKDOWN_LOWHP_CHANCE := 0.25     # chance that roll knocks the NPC down (otherwise it fights on, nothing forced)
 var KNOCKDOWN_HEAVY_DMG := 40.0        # one hit (that does not kill) at least this big always knocks down
 var EXEC_KNOCKDOWN_GUN_CHANCE := 0.125 # a heavy hit from the player's GUN knocks down with this chance (1 in 8), rolled once per hit; melee, explosions and
-                                       # other sources keep "heavy hit always knocks down". The lost-leg and low-health rules are not affected
-var KNOCKDOWN_ON_LOST_LEG := true      # needs hood_gore.gd: a severed leg always knocks down
+                                       # other sources keep "heavy hit always knocks down". The low-health rule is not affected
 var DOWNED_TIMEOUT_SEC := 30.0         # then the stock get-up runs; 0 = stay down (not recommended)
 var EXECUTE_ENABLED := true            # prompt + execution
 var EXECUTE_HOLD_SEC := 0.8
@@ -76,7 +77,7 @@ var EXEC_STRIKE_KILL_ON_POSE := true  # strike tracks: kill + sever from the fir
                                        # only as a fallback 0.25 s later. OFF until probed (handoff/strike_fluid)
 var EXEC_STRIKE_BODY_POLE := true     # strike arm IK: elbow poles in the torso frame (down-out) instead of the current elbow + 5 cm down. OFF until probed
 var EXEC_STRIKE_TIP_TOL := 0.15        # use the weapon tip measured on the held weapon if within this of the table's contact point, m
-var EXEC_SEVER_BY_TRACK := {"STRIKE_KNIFE": false}   # head sever at the kill per track (default: EXEC_CRUSH_HEAD)
+var EXEC_SEVER_BY_TRACK := {"STRIKE_KNIFE": false}   # head cut at the kill per track (default: EXEC_CRUSH_HEAD)
 var EXEC_AIM_IK := true                # shot tracks: after the clip pose, solve the right arm (two-bone IK) and turn the hand so the barrel of the
                                        # held weapon (Muzzle node +Z) points at the victim's skull; left hand holds the victim (and the rifle foregrip).
                                        # Needs user://mods/hood_exec_ik.gd
@@ -119,7 +120,9 @@ var EXEC_PISTOL_FX := true             # PISTOL_HEAD track: play the stock shot 
 var EXEC_FLIP_FWD := false             # flip the victim "forward" direction used to place the executor
 var EXEC_SNAP_YAW_OFFSET := 0.0        # extra executor yaw (radians) after snapping, for tuning
 var EXEC_ANIM := true                  # stomp keyframes on the executioner's skeleton
-var EXEC_CRUSH_HEAD := true            # stomp takes the head off (uses hood_gore.gd when loaded)
+var EXEC_CRUSH_HEAD := true            # the kill takes the head off through the game's native dismemberment (needs HOOD 0.14.33+ and the
+                                       # in-game Dismemberment setting on)
+const DISMEMBER_HEAD := 1              # = Dismember.HEAD (gameplay/dismember.gd); literal so this script still parses on builds without that class
 var DEBUG := false                      # writes user://mods/exec_log.txt
 var DEBUG_PRINT := false               # also echo every log line to stdout (slow under Proton; off)
 var PERF := false                       # one summary line per second in exec_log: per-stage cost (ms total, calls, max) while an execution plays
@@ -495,7 +498,7 @@ func _step(n, now: int) -> void:
 		if ragdoll:
 			st["gone_ms"] = 0
 			var left = n.get("_ragdoll_left")
-			# stock apply_prop_knock (gore LEG_DOWN_SEC 12, vehicle 4, explosion 2.8, prop 2.8) overwrites the timer: re-assert it
+			# stock apply_prop_knock (vehicle 4, explosion 2.8, prop 2.8) overwrites the timer: re-assert it
 			if left != null and want > 0.3 and float(left) < want - 0.5 and int(n.get("net_carried_by")) == 0:
 				_log("%s hold overwritten (left %.1f, want %.1f): re-asserted" % [str(n.name), float(left), want])
 				n.set("_ragdoll_left", want)
@@ -523,9 +526,7 @@ func _step(n, now: int) -> void:
 		return   # the player's own crew ignores player-sourced hits (gang_npc.gd): never knock down or offer Execute
 	# ---- triggers
 	var why := ""
-	if KNOCKDOWN_ON_LOST_LEG and int(st.get("cool_until", 0)) <= now and _lost_leg(n):
-		why = "lost leg"
-	elif dealt >= KNOCKDOWN_HEAVY_DMG:
+	if dealt >= KNOCKDOWN_HEAVY_DMG:
 		if _gun_hit(n):
 			var roll := randf()
 			var mxg = n.get("max_health")
@@ -552,8 +553,8 @@ func _step(n, now: int) -> void:
 	if why == "":
 		return
 	if ragdoll:
-		# already knocked down by something else (the gore mod does that for a lost leg): adopt it
-		if why == "lost leg" or why.begins_with("heavy"):
+		# already knocked down by something else: adopt it
+		if why.begins_with("heavy"):
 			_begin_down(n, st, now, why, false)
 		return
 	_begin_down(n, st, now, why, true)
@@ -600,17 +601,6 @@ func _gun_hit(n) -> bool:
 	return false
 
 
-func _lost_leg(n) -> bool:
-	var g = _gore()
-	if g == null or not g.has_method("dbg_state_for"):
-		return false
-	var s: Dictionary = g.dbg_state_for(n)
-	if s.is_empty():
-		return false
-	var sev: Array = s.get("sev", [])
-	return (4 in sev) or (5 in sev)
-
-
 func _begin_down(n, st: Dictionary, now: int, why: String, do_knock: bool) -> void:
 	if do_knock:
 		if not n.has_method("apply_prop_knock"):
@@ -636,14 +626,7 @@ func _begin_down(n, st: Dictionary, now: int, why: String, do_knock: bool) -> vo
 		n.call("_end_brawl")   # do not resume brawling the moment it gets up
 	_stats["knockdowns"] += 1
 	if _squirm != null and SQUIRM_ENABLED:
-		var gg = _gore()
-		var sev: Array = []
-		if gg != null and gg.has_method("dbg_state_for"):
-			sev = (gg.dbg_state_for(n) as Dictionary).get("sev", [])
-		_squirm.call("begin", n, sev)
-	var gw = _gore()
-	if gw != null and gw.has_method("dbg_warm"):
-		gw.call("dbg_warm", n, [1])   # pre-compute the head-sever split now, not on the kill frame
+		_squirm.call("begin", n, [])   # living NPCs are never cut (the game only dismembers corpses), so no lost limbs
 	if EXECUTE_ENABLED:
 		_build_area(n, st)
 	_log("%s knocked down (%s), timeout %.0f s" % [str(n.name), why, DOWNED_TIMEOUT_SEC])
@@ -2856,19 +2839,33 @@ func _crush(id: int, retries: int = 0) -> bool:
 	var st = _npcs.get(id)
 	if st == null or not is_instance_valid(st["npc"]):
 		return false
-	var g = _gore()
-	if g != null and g.has_method("dbg_sever"):
-		var tsv := Time.get_ticks_usec()
-		var ok: bool = bool(g.dbg_sever(st["npc"], [1]))
-		_kill_stages["sever_ms"] = snappedf(float(Time.get_ticks_usec() - tsv) / 1000.0, 0.01)
-		_pf("sever", tsv)
-		if PERF and g.has_method("dbg_stats") and (g.dbg_stats() as Dictionary).get("sev_stages") is Dictionary:
-			_log("PERF sever stages %s" % str(g.dbg_stats()["sev_stages"]))
-		_log("head sever ok=%s (frame %d, t=%d ms)" % [str(ok), Engine.get_physics_frames(), Time.get_ticks_msec()])
-		if not ok and retries > 0:
-			get_tree().create_timer(0.03).timeout.connect(_crush.bind(id, retries - 1))
-		return ok
-	return false
+	# HOOD 0.14.33+: the game's own dismemberment (CharacterVisual.dismember). The game returns 0 without cutting when its
+	# "Dismemberment" setting (GameConfig.dismemberment) is off, so the setting is respected with no flag of ours.
+	var npc = st["npc"]
+	var cv = npc.get("character")
+	if cv == null or not is_instance_valid(cv) or not (cv as Object).has_method("dismember"):
+		_log("head cut: no native CharacterVisual.dismember (game older than 0.14.33?), skipped")
+		return true
+	var gc = get_node_or_null("/root/GameConfig")
+	if gc != null and gc.get("dismemberment") == false:
+		_log("head cut: game setting Dismemberment is off, skipped")
+		return true
+	if cv.has_method("limb_mask") and (int(cv.call("limb_mask")) & DISMEMBER_HEAD) != 0:
+		return true   # the game already took the head (its own kill roll)
+	var tsv := Time.get_ticks_usec()
+	var dir: Vector3 = _shot_dir if _shot_dir.length_squared() > 0.0001 else Vector3.DOWN
+	var impulse: Vector3 = dir.normalized() * 10.0 + Vector3.UP * 3.0   # gib speed = clamp(|impulse| * 0.35, 2.4, 7.5) in _throw_limb
+	if npc.get("health") != null and float(npc.get("health")) <= 0.0 and npc.get("limb_mask") != null:
+		# same bookkeeping as npc._rpc_ragdoll_begin: keeps the head off when NetInterest / WorldRuntime call npc.sync_limbs()
+		npc.set("limb_mask", int(npc.get("limb_mask")) | DISMEMBER_HEAD)
+	var fresh := int(cv.call("dismember", DISMEMBER_HEAD, true, impulse))
+	var ok: bool = fresh != 0 or (cv.has_method("limb_mask") and (int(cv.call("limb_mask")) & DISMEMBER_HEAD) != 0)
+	_kill_stages["sever_ms"] = snappedf(float(Time.get_ticks_usec() - tsv) / 1000.0, 0.01)
+	_pf("sever", tsv)
+	_log("head cut (native) ok=%s fresh=%d (frame %d, t=%d ms)" % [str(ok), fresh, Engine.get_physics_frames(), Time.get_ticks_msec()])
+	if not ok and retries > 0:
+		get_tree().create_timer(0.03).timeout.connect(_crush.bind(id, retries - 1))
+	return ok
 
 
 func _react(victim, player, id: int, pass_no: int) -> void:

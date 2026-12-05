@@ -4,7 +4,7 @@ extends RefCounted
 ## INTEGRATION (hood_exec.gd; this file is loaded like hood_exec_anims.gd, e.g.
 ##   const Squirm = preload("user://mods/hood_squirm.gd")  -- or load() + a var if preload of user:// fails)
 ##   1. in _begin_down(), after st["down"] = true:
-##        if SQUIRM_ON: Squirm.begin(n, _sev_groups(n))        # _sev_groups = (dbg_state_for(n).get("sev", []))
+##        if SQUIRM_ON: Squirm.begin(n, [])        # lost limbs are read from the game's CharacterVisual.limb_mask() (0.14.33+)
 ##   2. in _step(), in the `if st["down"]:` branch, BEFORE the return (runs every 0.1 s tick):
 ##        Squirm.update(n, 0.1)        # or call from _process(dt) with the real dt for smoother timing:
 ##                                     # update() is cheap; impulses fire on its own timers
@@ -196,12 +196,21 @@ static func _resolve_bones(npc, s: Dictionary) -> bool:
 	return true
 
 
+## Lost limbs from the game's native dismemberment (HOOD 0.14.33+, CharacterVisual.limb_mask(), Dismember bits), as the old
+## group numbers (1 head, 2 arm.l, 3 arm.r, 4 leg.l, 5 leg.r; a forearm / shin cut counts as the whole limb).
+## The game only cuts corpses, so for a living downed NPC this stays empty; kept so a cut body part is never kicked.
+const _MASK_GROUP := {1: 1, 2: 2, 32: 2, 4: 3, 64: 3, 8: 4, 128: 4, 16: 5, 256: 5}
+
 static func _refresh_sev(npc, s: Dictionary) -> void:
-	var g = npc.get_node_or_null("/root/Gore")      # hood_gore autoload used by hood_exec._gore()
-	if g != null and g.has_method("dbg_state_for"):
-		var st: Dictionary = g.dbg_state_for(npc)
-		if not st.is_empty():
-			s["sev"] = (st.get("sev", []) as Array).duplicate()
+	var cv = npc.get("character")
+	if cv == null or not is_instance_valid(cv) or not (cv as Object).has_method("limb_mask"):
+		return
+	var mask := int(cv.call("limb_mask"))
+	var out: Array = []
+	for bit in _MASK_GROUP:
+		if (mask & int(bit)) != 0 and not (int(_MASK_GROUP[bit]) in out):
+			out.append(int(_MASK_GROUP[bit]))
+	s["sev"] = out
 
 
 static func _bone(s: Dictionary, name: String):
